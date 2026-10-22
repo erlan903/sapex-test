@@ -1,4 +1,4 @@
-# Herd sweep: experiment plan (written 2026-10-22, before the full sweep was run)
+# Load-ratio sweep: experiment plan (written 2026-10-22, before the full sweep was run)
 
 ## Question
 How do path-selection algorithms behave as the load on the contended core links grows

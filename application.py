@@ -18,8 +18,9 @@ class Application:
         self.current_path = None
         self.is_path_down = False
         self.path_scoring_randomness = random.uniform(0.1, 1)
-        self.budget = 50 # budget for path selection
-        self.maintenance_interval = 5000  # interval for periodic maintenance (in ms)
+        self.budget = getattr(path_selector, "point_budget", 50)
+        # Re-allocation epoch: SAPEX's T_round when defined, else the old 5 s default.
+        self.maintenance_interval = getattr(path_selector, "T_round", 5000)
         self.flow_name = flow_config.get('name', app_id)
         self.num_packets_override = num_packets  # Override traffic volume if specified
         self.packet_size_bytes = packet_size_bytes
@@ -158,7 +159,8 @@ class Application:
         """
         new_path = self.path_selector.select_path(
             self.source.isd_as,
-            self.destination.isd_as
+            self.destination.isd_as,
+            app_instance=self,
         )
 
         if new_path:
@@ -192,4 +194,5 @@ class Application:
                 if self.metrics_collector:
                     self.metrics_collector.record_path_switch(self.flow_name, self.env.now, better_path)
             
-            yield self.env.timeout(self.maintenance_interval)
+            # Apply the jitter SAPEX computed when the active set changed.
+            yield self.env.timeout(self.maintenance_interval + getattr(self.path_selector, "delay", 0))

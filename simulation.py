@@ -33,7 +33,8 @@ class Simulation:
         self.event_manager = EventManager(
             self.env,
             self.path_selection_algorithm,
-            self.app_registry
+            self.app_registry,
+            topology=self.topology,
         )
 
 

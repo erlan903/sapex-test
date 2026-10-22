@@ -3,27 +3,56 @@ import simpy
 from collections import deque
 
 class Link:
-    def __init__(self, env, latency, bandwidth_mbps, destination_node, loss_notifier):
+    """One direction of a link: FIFO drop-tail queue, serialisation at line rate,
+    then propagation as a pure delay (many packets in flight at once)."""
+
+    def __init__(self, env, latency, bandwidth_mbps, destination_node, loss_notifier,
+                 buffer_bytes=None):
         self.env = env
-        self.latency = latency
-        # Bandwidth in bytes per millisecond
-        self.bandwidth = (bandwidth_mbps * 1_000_000) / 8 / 1000
+        self.latency = latency                                    # ms, one way
+        self.rate_bytes_per_ms = bandwidth_mbps * 1_000_000 / 8 / 1000
+        self.bandwidth = self.rate_bytes_per_ms   # kept for beacon link metrics
+        # Default buffer: one bandwidth-delay product (at least 64 packets of 1500 B).
+        bdp = self.rate_bytes_per_ms * max(2 * latency, 1)
+        self.buffer_bytes = buffer_bytes if buffer_bytes is not None else max(bdp, 64 * 1500)
+        self.queued_bytes = 0
+        self.up = True
         self.queue = simpy.Store(env)
         self.destination = destination_node
         self.loss_notifier = loss_notifier
+        self.drops = 0
         self.env.process(self.run())
 
     def run(self):
         while True:
             packet = yield self.queue.get()
-            # Propagation delay
-            yield self.env.timeout(self.latency)
-            # Transmission delay
-            transmission_delay = (packet.size * 8) / (self.bandwidth * 1000)
-            yield self.env.timeout(transmission_delay)
+            # Serialisation: the transmitter is busy for size / rate.
+            yield self.env.timeout(packet.size / self.rate_bytes_per_ms)
+            self.queued_bytes -= packet.size
+            if not self.up:
+                self._drop(packet)
+                continue
+            # Propagation happens in parallel with the next transmission.
+            self.env.process(self._propagate(packet))
+
+    def _propagate(self, packet):
+        yield self.env.timeout(self.latency)
+        if self.up:
             self.destination.receive_packet(packet)
-    
+        else:
+            self._drop(packet)
+
+    def _drop(self, packet):
+        self.drops += 1
+        cb = getattr(packet, 'loss_callback', None)
+        if callable(cb):
+            cb(packet)
+
     def enqueue(self, packet):
+        if not self.up or self.queued_bytes + packet.size > self.buffer_bytes:
+            self._drop(packet)          # drop-tail or dead link
+            return
+        self.queued_bytes += packet.size
         self.queue.put(packet)
 
 

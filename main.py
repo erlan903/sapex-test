@@ -147,6 +147,10 @@ def main():
     metrics = MetricsCollector()
     metrics.start_collection()
 
+    # Reproducibility: one seed per run, recorded in the config.
+    import random as _random
+    _random.seed(settings.get("parameters", {}).get("seed", 0))
+
     # Create and run simulation
     sim = Simulation(
         settings["topology"],
@@ -167,6 +171,11 @@ def main():
             algo.cooldown_duration = params["cooldown_ms"]
         if hasattr(algo, 'budget') and "point_budget" in params:
             algo.budget = params["point_budget"]
+        # Previously ignored parameters: make every swept value reach the algorithm.
+        if "lambda_div" in params:
+            algo.lambda_div = params["lambda_div"]
+        if "point_budget" in params:
+            algo.point_budget = params["point_budget"]
     
     # Attach metrics collector to simulation
     sim.metrics_collector = metrics

@@ -4,8 +4,11 @@ class EventManager:
     """
     Manages scheduled network events (path failures, recoveries) in the simulation.
     """
-    def __init__(self, env, path_selection_algorithm, application_registry):
+    def __init__(self, env, path_selection_algorithm, application_registry, topology=None,
+                 notify_delay_ms=50):
         self.env = env
+        self.topology = topology
+        self.notify_delay_ms = notify_delay_ms   # SCMP-like notice, not instant
         self.path_selector = path_selection_algorithm
         self.app_registry = application_registry
         self.events = []
@@ -83,12 +86,11 @@ class EventManager:
         if description:
             print(f"[{self.env.now:.2f}]   Description: {description}")
 
-        # Mark path as down in path selector
+        if self.topology is not None and len(router_path) == 2:
+            self._set_link_state(router_path, up=False)
+            self.env.process(self._notify_link(router_path, down=True))
+            return
         affected_pairs = self.path_selector.mark_path_down(router_path)
-
-        print(f"[{self.env.now:.2f}]   Affected AS pairs: {affected_pairs}")
-
-        # Notify applications
         self.app_registry.notify_path_down(router_path, affected_pairs)
 
     def _execute_path_up(self, event):
@@ -105,10 +107,33 @@ class EventManager:
         if description:
             print(f"[{self.env.now:.2f}]   Description: {description}")
 
-        # Mark path as up in path selector
+        if self.topology is not None and len(router_path) == 2:
+            self._set_link_state(router_path, up=True)
+            self.env.process(self._notify_link(router_path, down=False))
+            return
         affected_pairs = self.path_selector.mark_path_up(router_path)
 
         print(f"[{self.env.now:.2f}]   Affected AS pairs: {affected_pairs}")
 
         # Optionally notify applications about recovery
         self.app_registry.notify_path_up(router_path, affected_pairs)
+
+    # --- link-state failure model -------------------------------------------------
+    def _set_link_state(self, link, up):
+        a, b = link
+        for x, y in ((a, b), (b, a)):
+            node = self.topology.get_node(x)
+            if node is not None and y in node.ports:
+                node.ports[y].up = up
+        self.path_selector.set_link_state(a, b, up)
+
+    def _notify_link(self, link, down):
+        yield self.env.timeout(self.notify_delay_ms)
+        a, b = link
+        hit = [p for p in list(self.app_registry.path_to_apps)
+               if any({p[i], p[i + 1]} == {a, b} for i in range(len(p) - 1))]
+        for p in hit:
+            if down:
+                self.app_registry.notify_path_down(list(p), [])
+            else:
+                self.app_registry.notify_path_up(list(p), [])

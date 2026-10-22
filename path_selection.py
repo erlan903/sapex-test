@@ -15,6 +15,7 @@ class PathSelectionAlgorithm(ABC):
         self.probe_counter = 0
         self.env = None  # Will be set by simulation
         self.probe_hosts = {}  # {as_id: host} for sending probes
+        self.down_links = set()  # frozenset({router_a, router_b}) of failed links
 
     @abstractmethod
     def select_path(self, source_as, destination_as):
@@ -83,12 +84,22 @@ class PathSelectionAlgorithm(ABC):
             bool: True if path is available, False otherwise
         """
         path_tuple = tuple(router_path)
+        if self.down_links and any(frozenset(pair) in self.down_links
+                                   for pair in zip(path_tuple, path_tuple[1:])):
+            return False
 
         # Check if this path is in any unavailable set
         for unavail_set in self.unavailable_paths.values():
             if path_tuple in unavail_set:
                 return False
         return True
+
+    def set_link_state(self, a, b, up):
+        key = frozenset((a, b))
+        if up:
+            self.down_links.discard(key)
+        else:
+            self.down_links.add(key)
 
     def enable_probing(self, interval_ms, env, probe_hosts):
         """

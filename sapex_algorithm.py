@@ -123,6 +123,10 @@ class PathCandidate:
 
 
 class SapexAlgorithm(PathSelectionAlgorithm):
+    @property
+    def max_delay(self):
+        return self.T_round / 2  # follows T_round when it is changed after __init__
+
     # initialization method
     def __init__(self, topology, use_beaconing=True, enable_probing=False, probing_interval=1000, enable_umcc=True):
         super().__init__(topology)
@@ -157,7 +161,8 @@ class SapexAlgorithm(PathSelectionAlgorithm):
 
         self.T_round = 2000  # Allocation epoch in ms 
         self.delay = 0  # Current jitter delay
-        self.max_delay = self.T_round / 2  # Max delay = T_round/2
+        self.lambda_div = 1.0
+        self.point_budget = 50
         self.active_set = []  # Tracks active candidates from previous round
     
     #Step 1: Retrieve paths -- Beaconing integration needed
@@ -428,7 +433,7 @@ class SapexAlgorithm(PathSelectionAlgorithm):
         #What if the application have not used any path yet? So there is no paths info
         #of used paths of app a. --> simply assign 1 to diversity bonus, to indicate full bonus
         # or zero to indicate no bonus in the first call
-        weight_diversity = 1
+        weight_diversity = getattr(self, "lambda_div", 1.0)
         ep_set = candidate_path_obj.get_interface_ids()
         size_ep = len(ep_set)
         
@@ -447,7 +452,7 @@ class SapexAlgorithm(PathSelectionAlgorithm):
             return weight_diversity
         
         overlap_count = len(ep_set.intersection(ea_set))
-        fraction = overlap_count / len(ea_set)
+        fraction = overlap_count / size_ep   # report: |E_p ∩ E_a| / |E_p|
         diversity_bonus = weight_diversity * (1 - fraction)
         return diversity_bonus  
             

@@ -122,6 +122,14 @@ class PathCandidate:
         return interface_ids
 
 
+class _HostState:
+    """Per-host SAPEX memory: what one end host has measured and selected.
+    Network-level data (path store, failed links) stays shared in the algorithm object."""
+    def __init__(self):
+        self.candidates_map = {}   # tuple(router_path) -> PathCandidate (metrics measured by THIS host)
+        self.active_set = []       # active candidates from this host's previous round
+
+
 class SapexAlgorithm(PathSelectionAlgorithm):
     @property
     def max_delay(self):
@@ -135,9 +143,9 @@ class SapexAlgorithm(PathSelectionAlgorithm):
         
         self.cooldown_duration = 5000  # in milliseconds
 
-        # Dictionary to store our PathCandidate objects
-        # Key: tuple(tuple(path_list)), Value: PathCandidate object
-        self.candidates_map = {}
+        # Per-host state (PathCandidate objects, active set), created on first use.
+        # Key: host id (source node id), Value: _HostState
+        self._host_states = {}
 
         #Assign an initial value to the point budget of the application
         self.budget = 3  # Example
@@ -163,11 +171,16 @@ class SapexAlgorithm(PathSelectionAlgorithm):
         self.delay = 0  # Current jitter delay
         self.lambda_div = 1.0
         self.point_budget = 50
-        self.active_set = []  # Tracks active candidates from previous round
-    
+
+    def _host_state(self, host):
+        """State of one end host; `host` is the sending host's node id (None -> shared fallback)."""
+        if host not in self._host_states:
+            self._host_states[host] = _HostState()
+        return self._host_states[host]
+
     #Step 1: Retrieve paths -- Beaconing integration needed
 
-    def _sync_candidates(self, source_as, destination_as):
+    def _sync_candidates(self, source_as, destination_as, state):
         """
         Synchronizes the 'stateless' network paths discovered by beaconing with the
         'stateful' PathCandidate objects used by the algorithm.
@@ -195,25 +208,25 @@ class SapexAlgorithm(PathSelectionAlgorithm):
             p_key = tuple(p)
 
             # 3. We check if we already have a PathCandidate object for this specific path.
-            if p_key not in self.candidates_map:
+            if p_key not in state.candidates_map:
                 # CASE: NEW PATH
                 # If this path was just discovered by a beacon, we initialize a new
                 # PathCandidate object. It starts with default state (PROBING) and empty history.
-                self.candidates_map[p_key] = PathCandidate(p)
+                state.candidates_map[p_key] = PathCandidate(p)
 
                 # If probing is enabled, use probe data for initial latency
                 if self.probing_enabled:
                     probe_latency = self.get_path_latency(p)
                     if probe_latency is not None:
-                        self.candidates_map[p_key].avg_latency = probe_latency
-                        self.candidates_map[p_key].latency_history = [probe_latency]
+                        state.candidates_map[p_key].avg_latency = probe_latency
+                        state.candidates_map[p_key].latency_history = [probe_latency]
             else:
                 # CASE: EXISTING PATH
                 # Update with latest probe data if available
                 if self.probing_enabled:
                     probe_latency = self.get_path_latency(p)
                     if probe_latency is not None:
-                        candidate = self.candidates_map[p_key]
+                        candidate = state.candidates_map[p_key]
                         # Merge probe data with feedback data
                         # Probe data can supplement when no recent feedback exists
                         if len(candidate.latency_history) == 0:
@@ -221,7 +234,7 @@ class SapexAlgorithm(PathSelectionAlgorithm):
 
             # 4. Aggregation:
             # We retrieve the specific object (whether new or old) and add it to our current list.
-            current_candidates.append(self.candidates_map[p_key])
+            current_candidates.append(state.candidates_map[p_key])
 
         # Return the list of stateful objects to be filtered and scored
         return current_candidates
@@ -236,7 +249,7 @@ class SapexAlgorithm(PathSelectionAlgorithm):
 
     # BRIDGE METHOD: Called by Application to report metrics
          
-    def update_path_feedback(self, router_path, latency_sample, is_loss, packet_size=1500):
+    def update_path_feedback(self, router_path, latency_sample, is_loss, packet_size=1500, host=None):
         """
         Ingests real-time performance metrics from the Data Plane (Application)
         into the Control Plane (Algorithm Memory).
@@ -246,17 +259,19 @@ class SapexAlgorithm(PathSelectionAlgorithm):
             latency_sample (float): One-way latency in milliseconds (ignored if is_loss=True).
             is_loss (bool): True if the packet was dropped, False if it arrived.
             packet_size (int): Size of the packet in bytes (for throughput calculation).
+            host (str): Node id of the sending host; the sample is stored in that host's own state.
         """
+        state = self._host_state(host)
 
         # Convert the mutable list of routers into an immutable tuple.
         # This allows us to use the path as a hashable key to look up our memory object.
         p_key = tuple(router_path)
 
         # Ensuring that we actually have a record (PathCandidate) for this specific path.
-        if p_key in self.candidates_map:
+        if p_key in state.candidates_map:
 
-            # Changes made to 'candidate' here persist in self.candidates_map.
-            candidate = self.candidates_map[p_key]
+            # Changes made to 'candidate' here persist in state.candidates_map.
+            candidate = state.candidates_map[p_key]
 
             candidate.packets_sent += 1
 
@@ -463,7 +478,11 @@ class SapexAlgorithm(PathSelectionAlgorithm):
 
         current_budget = app_instance.budget if app_instance else 0
 
-        retrieved_paths = self._sync_candidates(source_as, destination_as)
+        # One SAPEX memory per end host: the host is the node the application sends from.
+        host = app_instance.source.node_id if app_instance is not None else source_as
+        state = self._host_state(host)
+
+        retrieved_paths = self._sync_candidates(source_as, destination_as, state)
         if not retrieved_paths:
             return None
 
@@ -511,7 +530,7 @@ class SapexAlgorithm(PathSelectionAlgorithm):
         weight_sb = 0.1
         alpha_probe = 0.7
         alpha_inactive = 0.4
-        current_active = getattr(self, "active_set", [])
+        current_active = state.active_set
 
         for p in filtered_paths:
             weight_throughput = 0.1
@@ -622,8 +641,10 @@ class SapexAlgorithm(PathSelectionAlgorithm):
         # NOTE: Jitter delay is recorded but NOT applied here via yield,
         # because yield would turn select_path into a generator.
         # Instead, the caller (application) should apply the delay. See self.delay.
-        prev_active_set = set(self.active_set)
-        self.active_set = active_set
+        # self.delay holds the delay computed by THIS call; the caller reads it immediately
+        # (no simulation time passes in between), so it is effectively per call/host.
+        prev_active_set = set(state.active_set)
+        state.active_set = active_set
         if set(active_set) != prev_active_set:
             # Active set has changed - compute jitter delay for caller to apply
             self.delay = random.uniform(0, self.max_delay)

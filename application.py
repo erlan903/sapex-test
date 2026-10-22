@@ -114,7 +114,7 @@ class Application:
                 # Setting 'is_loss=False' instructs the algorithm to append this latency
                 # to its sliding window history, which will be used in the path's composite score.
                 # UMCC: Also pass packet size for throughput tracking
-                self.path_selector.update_path_feedback(packet.path, latency, is_loss=False, packet_size=packet.size)
+                self.path_selector.update_path_feedback(packet.path, latency, is_loss=False, packet_size=packet.size, host=self.source.node_id)
             print(f"[{self.env.now:.2f}] App {self.app_id}: Received packet/ACK after {latency:.2f}ms")
 
     def notify_loss(self, packet):
@@ -129,7 +129,7 @@ class Application:
             #Latency is passed as 0 (second argument)
             #Sets 'is_loss=True' to increment the loss counter of the algorithm
             # UMCC: Pass packet size even for lost packets to track total sent
-            self.path_selector.update_path_feedback(packet.path, 0, is_loss=True, packet_size=packet.size)
+            self.path_selector.update_path_feedback(packet.path, 0, is_loss=True, packet_size=packet.size, host=self.source.node_id)
 
         print(f"[{self.env.now:.2f}] App {self.app_id}: Packet loss detected for flow to {packet.destination}")
 
